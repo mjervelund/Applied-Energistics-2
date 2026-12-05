@@ -20,8 +20,10 @@ package appeng.me.storage;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.NavigableMap;
+import java.util.Set;
 import java.util.TreeMap;
 
 import com.google.common.base.Preconditions;
@@ -36,6 +38,7 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
 import appeng.api.storage.MEStorage;
 import appeng.core.localization.GuiText;
+import appeng.me.cells.BasicCellInventory;
 
 /**
  * Manages all available {@link MEStorage} on the network.
@@ -58,6 +61,25 @@ public class NetworkStorage implements MEStorage {
     // Called when the listed contents may have changed
     private final Runnable changeListener;
 
+    /**
+     * Upper bound for {@link #insertedSinceListing}; past it the listing is dropped until the next one.
+     */
+    private static final int MAX_INSERTED_SINCE_LISTING = 1024;
+
+    /**
+     * The last full listing of this storage (see {@link #setListing}), or null if none is usable. Basic cells in a
+     * drive only change through this class: mounts and unmounts drop the listing, inserts are recorded in
+     * {@link #insertedSinceListing}, and extracts can only lower amounts. So a key that is neither in the listing nor
+     * inserted since cannot be in any of those cells, and {@link #extract} skips them for it.
+     */
+    @Nullable
+    private KeyCounter listing;
+    private final Set<AEKey> insertedSinceListing = new HashSet<>();
+    /**
+     * Whether every mounted storage was a basic drive cell when {@link #listing} was set (mounts drop the listing).
+     */
+    private boolean listingCoversAllMounts;
+
     public NetworkStorage(Runnable changeListener) {
         this.priorityInventory = new TreeMap<>(PRIORITY_SORTER);
         this.changeListener = changeListener;
@@ -65,6 +87,7 @@ public class NetworkStorage implements MEStorage {
 
     public void mount(int priority, MEStorage inventory) {
         changeListener.run();
+        dropListing();
         if (mountsInUse) {
             if (queuedOperations == null) {
                 queuedOperations = new ArrayList<>();
@@ -78,6 +101,7 @@ public class NetworkStorage implements MEStorage {
 
     public void unmount(MEStorage inventory) {
         changeListener.run();
+        dropListing();
         if (mountsInUse) {
             if (queuedOperations == null) {
                 queuedOperations = new ArrayList<>();
@@ -143,6 +167,13 @@ public class NetworkStorage implements MEStorage {
             mountsInUse = false;
         }
 
+        if (remaining != amount && type == Actionable.MODULATE && listing != null) {
+            insertedSinceListing.add(what);
+            if (insertedSinceListing.size() > MAX_INSERTED_SINCE_LISTING) {
+                dropListing();
+            }
+        }
+
         flushQueuedOperations();
 
         if (remaining != amount && type == Actionable.MODULATE) {
@@ -186,6 +217,10 @@ public class NetworkStorage implements MEStorage {
         }
 
         var extracted = 0L;
+        var skipBasicDriveCells = isAbsentFromBasicDriveCells(what);
+        if (skipBasicDriveCells && listingCoversAllMounts && queuedOperations == null) {
+            return 0;
+        }
 
         mountsInUse = true;
         try {
@@ -195,6 +230,10 @@ public class NetworkStorage implements MEStorage {
                     var inv = ii.next();
 
                     if (isQueuedForRemoval(inv)) {
+                        continue;
+                    }
+
+                    if (skipBasicDriveCells && isBasicDriveCell(inv)) {
                         continue;
                     }
 
@@ -227,6 +266,50 @@ public class NetworkStorage implements MEStorage {
             }
         }
         return false;
+    }
+
+    /**
+     * Called by the owner right after it listed this storage into {@code listing} with {@link #getAvailableStacks},
+     * before anything else can insert. The owner must not change {@code listing} until it calls this again or
+     * {@link #dropListing}.
+     */
+    public void setListing(KeyCounter listing) {
+        if (mountsInUse) {
+            // getAvailableStacks refused the recursive call, so the listing is incomplete
+            dropListing();
+            return;
+        }
+        this.listing = listing;
+        this.insertedSinceListing.clear();
+        this.listingCoversAllMounts = true;
+        for (var inventories : this.priorityInventory.values()) {
+            for (var inventory : inventories) {
+                if (!isBasicDriveCell(inventory)) {
+                    this.listingCoversAllMounts = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    /**
+     * Stop trusting the last listing (also call this before changing the listed counter).
+     */
+    public void dropListing() {
+        this.listing = null;
+        this.insertedSinceListing.clear();
+    }
+
+    private boolean isAbsentFromBasicDriveCells(AEKey what) {
+        var listing = this.listing;
+        return listing != null && listing.get(what) <= 0 && !insertedSinceListing.contains(what);
+    }
+
+    /**
+     * A basic cell in a drive: only changed through the grid, and it lists everything it can extract.
+     */
+    private static boolean isBasicDriveCell(MEStorage inv) {
+        return inv instanceof DriveWatcher watcher && watcher.getCell() instanceof BasicCellInventory;
     }
 
     @Override
