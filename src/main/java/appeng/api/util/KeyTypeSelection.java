@@ -95,10 +95,16 @@ public class KeyTypeSelection {
     }
 
     public void readFromNBT(ValueInput input) {
+        var savedKeyTypes = input.list("enabledKeyTypes", Identifier.CODEC);
+        if (savedKeyTypes.isEmpty()) {
+            // Nothing saved (e.g. a part placed from NBT by /setblock or a structure): keep the default, which enables
+            // every allowed key type, instead of falling back to only the first one.
+            return;
+        }
         for (var entry : keyTypes.entrySet()) {
             entry.setValue(false);
         }
-        var enabledKeyTypes = input.listOrEmpty("enabledKeyTypes", Identifier.CODEC);
+        var enabledKeyTypes = savedKeyTypes.get();
         for (var enabledKeyType : enabledKeyTypes) {
             try {
                 var keyType = AEKeyTypes.get(enabledKeyType);
