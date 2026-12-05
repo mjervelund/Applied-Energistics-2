@@ -114,8 +114,10 @@ public class StorageService implements IStorageService, IGridServiceProvider {
         try {
             cachedStacksNeedUpdate = false;
 
+            storage.dropListing();
             cachedAvailableStacks.clear();
             storage.getAvailableStacks(cachedAvailableStacks);
+            storage.setListing(cachedAvailableStacks);
             // clear() only clears the inner maps,
             // so ensure that the outer map gets cleaned up too
             cachedAvailableStacks.removeEmptySubmaps();
