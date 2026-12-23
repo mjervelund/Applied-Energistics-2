@@ -5,7 +5,6 @@ import java.util.Map;
 
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrays;
-import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
@@ -13,10 +12,13 @@ import appeng.api.stacks.AEKey;
 import appeng.api.storage.MEStorage;
 
 /**
- * Knows which of the basic drive cells mounted in a {@link NetworkStorage} may contain a key, so that an extraction
- * doesn't have to ask all of them. Only valid for the mounts it was created for.
+ * Knows which of the basic drive cells mounted in a {@link NetworkStorage} may contain a key, so that an extraction, or
+ * the search for the preferred storage of an insertion, doesn't have to ask all of them. Only valid for the mounts it
+ * was created for.
  */
 final class ExtractionIndex {
+    private static final IntArrayList NO_CELLS = new IntArrayList(0);
+
     /**
      * All mounted storage in the order it is extracted from. The other fields refer to positions in this list.
      */
@@ -62,27 +64,61 @@ final class ExtractionIndex {
      * @return the mounted storage that may contain the given key, in extraction order.
      */
     Cursor find(AEKey key) {
+        return find(key, 0, mounts.size());
+    }
+
+    /**
+     * @return the mounted storage at the positions {@code from} (inclusive) to {@code to} (exclusive) that may contain
+     *         the given key, in extraction order. The other storage in that range are basic drive cells without the
+     *         key.
+     */
+    Cursor find(AEKey key, int from, int to) {
         var cells = cellsByKey.get(key);
-        return new Cursor(cells == null ? IntList.of() : cells);
+        return new Cursor(cells == null ? NO_CELLS : cells, from, to);
+    }
+
+    MEStorage get(int position) {
+        return mounts.get(position);
+    }
+
+    int size() {
+        return mounts.size();
+    }
+
+    private static int firstAtLeast(IntArrayList sorted, int position) {
+        int i = IntArrays.binarySearch(sorted.elements(), 0, sorted.size(), position);
+        return i < 0 ? -i - 1 : i;
     }
 
     final class Cursor {
-        private final IntList cells;
+        private final IntArrayList cells;
+        private final int end;
         private int nextCell;
         private int nextOther;
 
-        private Cursor(IntList cells) {
+        private Cursor(IntArrayList cells, int from, int to) {
             this.cells = cells;
+            this.end = to;
+            this.nextCell = from == 0 ? 0 : firstAtLeast(cells, from);
+            this.nextOther = from == 0 ? 0 : firstAtLeast(others, from);
         }
 
         boolean hasNext() {
-            return nextCell < cells.size() || nextOther < others.size();
+            return nextCell < cells.size() && cells.getInt(nextCell) < end
+                    || nextOther < others.size() && others.getInt(nextOther) < end;
+        }
+
+        /**
+         * @return the position of the next storage, see {@link #get}.
+         */
+        int nextPosition() {
+            boolean takeCell = nextOther >= others.size()
+                    || nextCell < cells.size() && cells.getInt(nextCell) < others.getInt(nextOther);
+            return takeCell ? cells.getInt(nextCell++) : others.getInt(nextOther++);
         }
 
         MEStorage next() {
-            boolean takeCell = nextOther >= others.size()
-                    || nextCell < cells.size() && cells.getInt(nextCell) < others.getInt(nextOther);
-            return mounts.get(takeCell ? cells.getInt(nextCell++) : others.getInt(nextOther++));
+            return get(nextPosition());
         }
     }
 }

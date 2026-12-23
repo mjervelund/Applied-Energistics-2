@@ -30,6 +30,7 @@ import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.network.chat.Component;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 
@@ -53,6 +54,7 @@ public class NetworkStorage implements MEStorage {
 
     private final NavigableMap<Integer, List<MEStorage>> priorityInventory;
     private final List<MEStorage> secondPassInventories = new ArrayList<>();
+    private final IntArrayList preferredPositions = new IntArrayList();
 
     // Queued mount/unmount operations that occurred while an insert/extract was ongoing
     // Is only non-null if something is queued
@@ -140,7 +142,22 @@ public class NetworkStorage implements MEStorage {
 
         mountsInUse = true;
         try {
+            // The index has the mounts by ascending priority, this goes through them by descending priority. A mount or
+            // unmount during the insertion drops the index, but only changes the inventories afterwards.
+            var index = extractionIndex;
+            int end = index == null ? 0 : index.size();
             for (var invList : this.priorityInventory.values()) {
+                if (remaining <= 0) {
+                    break;
+                }
+
+                if (index != null) {
+                    int start = end - invList.size();
+                    remaining = insertUsingIndex(index, start, end, what, remaining, type, src);
+                    end = start;
+                    continue;
+                }
+
                 secondPassInventories.clear();
 
                 // First give every inventory a chance to accept the item if it's preferential storage for the given
@@ -185,6 +202,46 @@ public class NetworkStorage implements MEStorage {
         }
 
         return amount - remaining;
+    }
+
+    /**
+     * Inserts into the mounted storage of one priority, at the positions {@code start} to {@code end} of the index.
+     * Does the same as asking every one of them if it is the preferred storage, but a basic drive cell without the key
+     * never is.
+     *
+     * @return the amount that is left.
+     */
+    private long insertUsingIndex(ExtractionIndex index, int start, int end, AEKey what, long amount, Actionable type,
+            IActionSource src) {
+        var remaining = amount;
+
+        // First the preferred storage
+        preferredPositions.clear();
+        var cursor = index.find(what, start, end);
+        while (remaining > 0 && cursor.hasNext()) {
+            int position = cursor.nextPosition();
+            var inv = index.get(position);
+            if (!isQueuedForRemoval(inv) && inv.isPreferredStorageFor(what, src)) {
+                preferredPositions.add(position);
+                remaining -= insertInto(inv, what, remaining, type, src);
+            }
+        }
+
+        // Then give every remaining inventory a chance
+        int nextPreferred = 0;
+        for (int position = start; position < end && remaining > 0; position++) {
+            if (nextPreferred < preferredPositions.size() && preferredPositions.getInt(nextPreferred) == position) {
+                nextPreferred++;
+                continue;
+            }
+
+            var inv = index.get(position);
+            if (!isQueuedForRemoval(inv)) {
+                remaining -= insertInto(inv, what, remaining, type, src);
+            }
+        }
+
+        return remaining;
     }
 
     /**
