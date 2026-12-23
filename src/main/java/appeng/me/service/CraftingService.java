@@ -65,12 +65,14 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.networking.storage.IStorageService;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
+import appeng.api.stacks.KeyCounter;
 import appeng.api.storage.AEKeyFilter;
 import appeng.blockentity.crafting.CraftingBlockEntity;
 import appeng.crafting.CraftingCalculation;
 import appeng.crafting.CraftingLink;
 import appeng.crafting.CraftingLinkNexus;
 import appeng.crafting.execution.CraftingSubmitResult;
+import appeng.crafting.inv.NetworkCraftingSimulationState;
 import appeng.hooks.ticking.TickHandler;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.me.helpers.InterestManager;
@@ -127,6 +129,13 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
     private long lastProcessedCraftingLogicChangeTick;
     private long lastProcessedCraftableChangeTick;
     private boolean updateList = false;
+    /**
+     * How long machines may plan with the same copy of the network contents, see {@link #getMachineSnapshot()}.
+     */
+    static final int MACHINE_SNAPSHOT_TICKS = 10;
+    @Nullable
+    private KeyCounter machineSnapshot;
+    private int machineSnapshotAge;
 
     public CraftingService(IGrid grid, IStorageService storageGrid, IEnergyService energyGrid) {
         this.grid = grid;
@@ -137,8 +146,26 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
         storageGrid.addGlobalStorageProvider(new CraftingServiceStorage(this));
     }
 
+    /**
+     * The network contents for crafting calculations started by machines. Copying them is expensive on large networks,
+     * and a machine that is missing ingredients starts new calculations again and again, so the copy is shared for a
+     * few ticks. It is dropped as soon as a job takes its ingredients out of the network. Must not be modified: other
+     * threads read it.
+     */
+    public KeyCounter getMachineSnapshot(IStorageService storage) {
+        if (machineSnapshot == null) {
+            machineSnapshot = NetworkCraftingSimulationState.copyCachedInventory(storage);
+            machineSnapshotAge = 0;
+        }
+        return machineSnapshot;
+    }
+
     @Override
     public void onServerEndTick() {
+        if (machineSnapshot != null && ++machineSnapshotAge >= MACHINE_SNAPSHOT_TICKS) {
+            machineSnapshot = null;
+        }
+
         if (this.updateList) {
             this.updateList = false;
             this.updateCPUClusters();
@@ -381,7 +408,10 @@ public class CraftingService implements ICraftingService, IGridServiceProvider {
             }
         }
 
-        return cpuCluster.submitJob(this.grid, job, src, requestingMachine);
+        var result = cpuCluster.submitJob(this.grid, job, src, requestingMachine);
+        // The job took its ingredients, or found out that the network no longer has them
+        machineSnapshot = null;
+        return result;
     }
 
     @Nullable

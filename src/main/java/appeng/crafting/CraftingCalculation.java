@@ -75,7 +75,8 @@ public class CraftingCalculation {
 
         var storage = grid.getStorageService();
         var craftingService = grid.getCraftingService();
-        this.networkInv = new NetworkCraftingSimulationState(storage, simRequester.getActionSource());
+        this.networkInv = new NetworkCraftingSimulationState(storage, craftingService,
+                simRequester.getActionSource());
 
         this.tree = new CraftingTreeNode(craftingService, this, this.output, 1, null, -1);
     }
