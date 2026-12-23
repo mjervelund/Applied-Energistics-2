@@ -174,6 +174,20 @@ public class BasicCellInventory implements StorageCell {
         return cellType.storableInStorageCell() || getAvailableStacks().isEmpty();
     }
 
+    /**
+     * @return the amount of the given key stored in this cell.
+     */
+    public long getStoredAmount(AEKey what) {
+        return getCellItems().getLong(what);
+    }
+
+    /**
+     * @return true if {@link #insert} may accept (and destroy) more than it stores.
+     */
+    public boolean canVoidOverflow() {
+        return hasVoidUpgrade;
+    }
+
     protected Object2LongMap<AEKey> getCellItems() {
         if (this.storedAmounts == null) {
             this.storedAmounts = new Object2LongOpenHashMap<>();

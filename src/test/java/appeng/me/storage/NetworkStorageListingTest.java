@@ -3,14 +3,20 @@ package appeng.me.storage;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Random;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 
 import appeng.api.config.Actionable;
 import appeng.api.networking.security.IActionSource;
@@ -39,7 +45,8 @@ public class NetworkStorageListingTest {
 
     @BeforeEach
     void setUp() {
-        storage = new NetworkStorage();
+        storage = new NetworkStorage(() -> {
+        });
         listing = new KeyCounter();
         cells = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
@@ -57,8 +64,7 @@ public class NetworkStorageListingTest {
 
     private void list() {
         listing.clear();
-        storage.getAvailableStacks(listing);
-        storage.setListing(listing);
+        storage.list(listing);
     }
 
     private long cellExtractCalls() {
@@ -165,10 +171,8 @@ public class NetworkStorageListingTest {
         var reentrant = new OneKeyStorage(STONE, 1) {
             @Override
             public long extract(AEKey what, long amount, Actionable mode, IActionSource source) {
-                // getAvailableStacks refuses the recursive call and lists nothing
-                var partial = new KeyCounter();
-                storage.getAvailableStacks(partial);
-                storage.setListing(partial);
+                // list refuses the recursive call and lists nothing
+                storage.list(new KeyCounter());
                 return 0;
             }
         };
@@ -178,12 +182,121 @@ public class NetworkStorageListingTest {
         assertThat(storage.extract(DIAMOND, 10, Actionable.MODULATE, SRC)).isEqualTo(2);
     }
 
+    @Test
+    void collectChangesNeedsAListing() {
+        assertThat(storage.collectChanges(new Object2LongOpenHashMap<>())).isFalse();
+        list();
+        assertThat(storage.collectChanges(new Object2LongOpenHashMap<>())).isTrue();
+        storage.mount(0, newCell());
+        assertThat(storage.collectChanges(new Object2LongOpenHashMap<>())).isFalse();
+    }
+
+    @Test
+    void collectChangesDoesNotListCells() {
+        list();
+        storage.insert(DIAMOND, 5, Actionable.MODULATE, SRC);
+        storage.extract(STONE, 4, Actionable.MODULATE, SRC);
+        storage.insert(STONE, 1, Actionable.SIMULATE, SRC);
+        var listCalls = cells.stream().mapToLong(c -> c.listCalls).sum();
+        var changes = new Object2LongOpenHashMap<AEKey>();
+        assertThat(storage.collectChanges(changes)).isTrue();
+        assertThat(changes).isEqualTo(Map.of(DIAMOND, 5L, STONE, -4L));
+        assertThat(cells.stream().mapToLong(c -> c.listCalls).sum()).isEqualTo(listCalls);
+        changes.clear();
+        assertThat(storage.collectChanges(changes)).isTrue();
+        assertThat(changes).isEmpty();
+    }
+
+    @Test
+    void storageMountedWhileChangesAreCollected() {
+        var added = newCell();
+        added.insert(DIAMOND, 7, Actionable.MODULATE, SRC);
+        var mounting = new OneKeyStorage(STONE, 1) {
+            boolean mount;
+
+            @Override
+            public void getAvailableStacks(KeyCounter out) {
+                super.getAvailableStacks(out);
+                if (mount) {
+                    mount = false;
+                    storage.mount(0, added);
+                }
+            }
+        };
+        storage.mount(0, mounting);
+        list();
+        mounting.mount = true;
+        assertThat(storage.collectChanges(new Object2LongOpenHashMap<>())).isFalse();
+        list();
+        assertThat(listing.get(DIAMOND)).isEqualTo(7);
+    }
+
+    /**
+     * After random operations, the last listing plus the collected changes is always the same as a new listing.
+     */
+    @Test
+    void changesMatchAFullListing() {
+        var random = new Random(26);
+        var keys = Stream.of(Items.DIAMOND, Items.STONE, Items.DIRT, Items.IRON_SWORD, Items.STICK, Items.SAND)
+                .map(AEItemKey::of).toList();
+        // Small cells that fill up, half of them with a void card
+        for (int i = 0; i < 4; i++) {
+            var stack = new ItemStack(AEItems.ITEM_CELL_1K.get());
+            if (i % 2 == 0) {
+                AEItems.ITEM_CELL_1K.get().getUpgrades(stack).addItems(new ItemStack(AEItems.VOID_CARD.get()));
+            }
+            var cell = new CountingWatcher(Objects.requireNonNull(StorageCells.getCellInventory(stack, null)));
+            cells.add(cell);
+            storage.mount(2 + i % 2, cell);
+        }
+        var others = List.of(new OneKeyStorage(DIAMOND, 40), new OneKeyStorage(AEItemKey.of(Items.SAND), 0));
+        others.forEach(o -> storage.mount(1, o));
+
+        list();
+        for (int step = 0; step < 5000; step++) {
+            for (int i = random.nextInt(4); i >= 0; i--) {
+                var key = keys.get(random.nextInt(keys.size()));
+                var mode = random.nextInt(4) == 0 ? Actionable.SIMULATE : Actionable.MODULATE;
+                switch (random.nextInt(8)) {
+                    case 0, 1, 2 -> storage.insert(key, 1 + random.nextInt(6000), mode, SRC);
+                    case 3, 4, 5, 6 -> storage.extract(key, 1 + random.nextInt(9000), mode, SRC);
+                    default -> others.get(random.nextInt(2)).amount = random.nextInt(3) * 10;
+                }
+            }
+            if (random.nextInt(200) == 0) {
+                var cell = cells.get(random.nextInt(cells.size()));
+                storage.unmount(cell);
+                storage.mount(random.nextInt(4), cell);
+            }
+
+            var changes = new Object2LongOpenHashMap<AEKey>();
+            if (storage.collectChanges(changes)) {
+                changes.forEach(listing::add);
+                listing.removeZeros();
+            } else {
+                list();
+            }
+            var expected = new KeyCounter();
+            storage.getAvailableStacks(expected);
+            assertThat(toMap(listing)).as("step %d", step).isEqualTo(toMap(expected));
+        }
+    }
+
+    private static Map<AEKey, Long> toMap(KeyCounter counter) {
+        var map = new HashMap<AEKey, Long>();
+        for (var entry : counter) {
+            map.put(entry.getKey(), entry.getLongValue());
+        }
+        return map;
+    }
+
     /**
      * Not an assertion: prints the cost of a missed extract over many cells with and without the listing.
      */
     @Test
     void timing() {
-        var big = new NetworkStorage();
+        var big = new NetworkStorage(() -> {
+        });
         for (int i = 0; i < 1000; i++) {
             var cell = newCell();
             cell.insert(STONE, 1, Actionable.MODULATE, SRC);
@@ -195,9 +308,7 @@ public class NetworkStorageListingTest {
             big.extract(DIAMOND, 64, Actionable.SIMULATE, SRC);
         }
         long t1 = System.nanoTime();
-        var l = new KeyCounter();
-        big.getAvailableStacks(l);
-        big.setListing(l);
+        big.list(new KeyCounter());
         long t2 = System.nanoTime();
         for (int i = 0; i < n; i++) {
             big.extract(DIAMOND, 64, Actionable.SIMULATE, SRC);
@@ -210,10 +321,17 @@ public class NetworkStorageListingTest {
 
     private static class CountingWatcher extends DriveWatcher {
         long extractCalls;
+        long listCalls;
 
         CountingWatcher(StorageCell cell) {
             super(cell, () -> {
             });
+        }
+
+        @Override
+        public void getAvailableStacks(KeyCounter out) {
+            listCalls++;
+            super.getAvailableStacks(out);
         }
 
         @Override

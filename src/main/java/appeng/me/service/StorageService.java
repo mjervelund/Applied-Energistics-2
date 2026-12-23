@@ -44,6 +44,7 @@ import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.storage.TagValueOutput;
 
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 
 import appeng.api.networking.IGridNode;
@@ -121,37 +122,67 @@ public class StorageService implements IStorageService, IGridServiceProvider {
             cachedStacksNeedUpdate = false;
             storageChanged = false;
 
-            storage.dropListing();
-            cachedAvailableStacks.clear();
-            storage.getAvailableStacks(cachedAvailableStacks);
-            storage.setListing(cachedAvailableStacks);
-            // clear() only clears the inner maps,
-            // so ensure that the outer map gets cleaned up too
-            cachedAvailableStacks.removeEmptySubmaps();
-
-            // Post watcher update for currently available stacks
-            for (var entry : cachedAvailableStacks) {
-                var what = entry.getKey();
-                var newAmount = entry.getLongValue();
-                if (newAmount != cachedAvailableAmounts.getLong(what)) {
-                    postWatcherUpdate(what, newAmount);
-                }
-            }
-            // Post watcher update for removed stacks
-            for (var what : cachedAvailableAmounts.keySet()) {
-                var newAmount = cachedAvailableStacks.get(what);
-                if (newAmount == 0) {
-                    postWatcherUpdate(what, newAmount);
-                }
-            }
-
-            // Update private amounts
-            cachedAvailableAmounts.clear();
-            for (var entry : cachedAvailableStacks) {
-                cachedAvailableAmounts.put(entry.getKey(), entry.getLongValue());
+            var changes = new Object2LongOpenHashMap<AEKey>();
+            if (storage.collectChanges(changes)) {
+                applyChanges(changes);
+            } else {
+                listAllStacks();
             }
         } finally {
             inventoryRefreshStats.add(System.nanoTime() - time);
+        }
+    }
+
+    /**
+     * Updates only the keys whose amounts changed since the last listing.
+     */
+    private void applyChanges(Object2LongOpenHashMap<AEKey> changes) {
+        for (var entry : Object2LongMaps.fastIterable(changes)) {
+            var what = entry.getKey();
+            var newAmount = cachedAvailableAmounts.getLong(what) + entry.getLongValue();
+            if (newAmount == 0) {
+                cachedAvailableAmounts.removeLong(what);
+                cachedAvailableStacks.remove(what);
+            } else {
+                cachedAvailableAmounts.put(what, newAmount);
+                cachedAvailableStacks.set(what, newAmount);
+            }
+        }
+
+        // Post watcher updates once all amounts are up to date
+        for (var what : changes.keySet()) {
+            postWatcherUpdate(what, cachedAvailableAmounts.getLong(what));
+        }
+    }
+
+    private void listAllStacks() {
+        storage.dropListing();
+        cachedAvailableStacks.clear();
+        storage.list(cachedAvailableStacks);
+        // clear() only clears the inner maps,
+        // so ensure that the outer map gets cleaned up too
+        cachedAvailableStacks.removeEmptySubmaps();
+
+        // Post watcher update for currently available stacks
+        for (var entry : cachedAvailableStacks) {
+            var what = entry.getKey();
+            var newAmount = entry.getLongValue();
+            if (newAmount != cachedAvailableAmounts.getLong(what)) {
+                postWatcherUpdate(what, newAmount);
+            }
+        }
+        // Post watcher update for removed stacks
+        for (var what : cachedAvailableAmounts.keySet()) {
+            var newAmount = cachedAvailableStacks.get(what);
+            if (newAmount == 0) {
+                postWatcherUpdate(what, newAmount);
+            }
+        }
+
+        // Update private amounts
+        cachedAvailableAmounts.clear();
+        for (var entry : cachedAvailableStacks) {
+            cachedAvailableAmounts.put(entry.getKey(), entry.getLongValue());
         }
     }
 
