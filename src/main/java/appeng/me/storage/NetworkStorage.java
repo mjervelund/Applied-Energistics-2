@@ -32,6 +32,9 @@ import org.jetbrains.annotations.Nullable;
 
 import net.minecraft.network.chat.Component;
 
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+
 import appeng.api.config.Actionable;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEKey;
@@ -67,8 +70,8 @@ public class NetworkStorage implements MEStorage {
     private static final int MAX_INSERTED_SINCE_LISTING = 1024;
 
     /**
-     * The last full listing of this storage (see {@link #setListing}), or null if none is usable. Basic cells in a
-     * drive only change through this class: mounts and unmounts drop the listing, inserts are recorded in
+     * The last full listing of this storage (see {@link #list}), or null if none is usable. Basic cells in a drive only
+     * change through this class: mounts and unmounts drop the listing, inserts are recorded in
      * {@link #insertedSinceListing}, and extracts can only lower amounts. So a key that is neither in the listing nor
      * inserted since cannot be in any of those cells, and {@link #extract} skips them for it.
      */
@@ -80,6 +83,21 @@ public class NetworkStorage implements MEStorage {
      */
     private boolean listingCoversAllMounts;
 
+    /**
+     * What basic drive cells gained or lost through this class since {@link #listing} was taken, so that
+     * {@link #collectChanges} doesn't have to list every cell again.
+     */
+    private final Object2LongOpenHashMap<AEKey> basicDriveCellChanges = new Object2LongOpenHashMap<>();
+    /**
+     * Mounted storage that is not a basic drive cell. Null after mounts or unmounts, until it is needed again.
+     */
+    @Nullable
+    private List<MEStorage> otherMounts;
+    /**
+     * The part of {@link #listing} that came from {@link #otherMounts}.
+     */
+    private KeyCounter otherListing = new KeyCounter();
+
     public NetworkStorage(Runnable changeListener) {
         this.priorityInventory = new TreeMap<>(PRIORITY_SORTER);
         this.changeListener = changeListener;
@@ -88,6 +106,7 @@ public class NetworkStorage implements MEStorage {
     public void mount(int priority, MEStorage inventory) {
         changeListener.run();
         dropListing();
+        otherMounts = null;
         if (mountsInUse) {
             if (queuedOperations == null) {
                 queuedOperations = new ArrayList<>();
@@ -102,6 +121,7 @@ public class NetworkStorage implements MEStorage {
     public void unmount(MEStorage inventory) {
         changeListener.run();
         dropListing();
+        otherMounts = null;
         if (mountsInUse) {
             if (queuedOperations == null) {
                 queuedOperations = new ArrayList<>();
@@ -143,7 +163,7 @@ public class NetworkStorage implements MEStorage {
                     }
 
                     if (inv.isPreferredStorageFor(what, src)) {
-                        remaining -= inv.insert(what, remaining, type, src);
+                        remaining -= insertInto(inv, what, remaining, type, src);
                     } else {
                         secondPassInventories.add(inv);
                     }
@@ -159,7 +179,7 @@ public class NetworkStorage implements MEStorage {
                         continue;
                     }
 
-                    remaining -= inv.insert(what, remaining, type, src);
+                    remaining -= insertInto(inv, what, remaining, type, src);
                 }
             }
 
@@ -181,6 +201,25 @@ public class NetworkStorage implements MEStorage {
         }
 
         return amount - remaining;
+    }
+
+    /**
+     * Inserts into one mounted storage and records what a basic drive cell gained.
+     */
+    private long insertInto(MEStorage inv, AEKey what, long amount, Actionable type, IActionSource src) {
+        var cell = type == Actionable.MODULATE && listing != null ? getBasicDriveCell(inv) : null;
+        if (cell == null) {
+            return inv.insert(what, amount, type, src);
+        }
+
+        // With a void card, the returned amount includes what the cell destroyed
+        var canVoid = cell.canVoidOverflow();
+        var before = canVoid ? cell.getStoredAmount(what) : 0;
+        var inserted = inv.insert(what, amount, type, src);
+        if (inserted > 0) {
+            basicDriveCellChanges.addTo(what, canVoid ? cell.getStoredAmount(what) - before : inserted);
+        }
+        return inserted;
     }
 
     private void flushQueuedOperations() {
@@ -233,11 +272,16 @@ public class NetworkStorage implements MEStorage {
                         continue;
                     }
 
-                    if (skipBasicDriveCells && isBasicDriveCell(inv)) {
+                    var isBasicDriveCell = getBasicDriveCell(inv) != null;
+                    if (skipBasicDriveCells && isBasicDriveCell) {
                         continue;
                     }
 
-                    extracted += inv.extract(what, amount - extracted, mode, source);
+                    var extractedHere = inv.extract(what, amount - extracted, mode, source);
+                    extracted += extractedHere;
+                    if (isBasicDriveCell && extractedHere > 0 && mode == Actionable.MODULATE && listing != null) {
+                        basicDriveCellChanges.addTo(what, -extractedHere);
+                    }
                 }
             }
         } finally {
@@ -258,38 +302,111 @@ public class NetworkStorage implements MEStorage {
      * @see ChangeTrackedStorage
      */
     public boolean hasUntrackedStorage() {
-        for (var inventories : this.priorityInventory.values()) {
-            for (var inventory : inventories) {
-                if (!(inventory instanceof ChangeTrackedStorage tracked) || !tracked.isChangeTracked()) {
-                    return true;
-                }
+        for (var inventory : getOtherMounts()) {
+            if (!(inventory instanceof ChangeTrackedStorage tracked) || !tracked.isChangeTracked()) {
+                return true;
             }
         }
         return false;
     }
 
-    /**
-     * Called by the owner right after it listed this storage into {@code listing} with {@link #getAvailableStacks},
-     * before anything else can insert. The owner must not change {@code listing} until it calls this again or
-     * {@link #dropListing}.
-     */
-    public void setListing(KeyCounter listing) {
-        if (mountsInUse) {
-            // getAvailableStacks refused the recursive call, so the listing is incomplete
-            dropListing();
-            return;
-        }
-        this.listing = listing;
-        this.insertedSinceListing.clear();
-        this.listingCoversAllMounts = true;
-        for (var inventories : this.priorityInventory.values()) {
-            for (var inventory : inventories) {
-                if (!isBasicDriveCell(inventory)) {
-                    this.listingCoversAllMounts = false;
-                    return;
+    private List<MEStorage> getOtherMounts() {
+        var otherMounts = this.otherMounts;
+        if (otherMounts == null) {
+            otherMounts = new ArrayList<>();
+            for (var inventories : this.priorityInventory.values()) {
+                for (var inventory : inventories) {
+                    if (getBasicDriveCell(inventory) == null) {
+                        otherMounts.add(inventory);
+                    }
                 }
             }
+            this.otherMounts = otherMounts;
         }
+        return otherMounts;
+    }
+
+    /**
+     * Lists the whole storage into {@code out}, which must be empty. The caller keeps {@code out} up to date with
+     * {@link #collectChanges} and must not change it in any other way until it calls {@link #dropListing}. Lists
+     * nothing if this storage is in use.
+     */
+    public void list(KeyCounter out) {
+        dropListing();
+        if (mountsInUse) {
+            return;
+        }
+
+        var otherMounts = getOtherMounts();
+        otherListing = new KeyCounter();
+        mountsInUse = true;
+        try {
+            for (var inventory : otherMounts) {
+                inventory.getAvailableStacks(otherListing);
+            }
+            for (var inventories : this.priorityInventory.values()) {
+                for (var inventory : inventories) {
+                    if (getBasicDriveCell(inventory) != null) {
+                        inventory.getAvailableStacks(out);
+                    }
+                }
+            }
+        } finally {
+            mountsInUse = false;
+        }
+        out.addAll(otherListing);
+
+        listing = out;
+        listingCoversAllMounts = otherMounts.isEmpty();
+        // Drops the listing again if storage was mounted or unmounted meanwhile
+        flushQueuedOperations();
+    }
+
+    /**
+     * Adds the differences between the current contents and the last {@link #list listing} to {@code changes}. Only
+     * mounted storage that isn't a basic drive cell is listed again for this. The caller has to apply the changes to
+     * the listing right away.
+     *
+     * @return false if there is no usable listing, the caller has to {@link #list} again.
+     */
+    public boolean collectChanges(Object2LongOpenHashMap<AEKey> changes) {
+        if (listing == null || mountsInUse) {
+            return false;
+        }
+
+        var otherMounts = getOtherMounts();
+        if (!otherMounts.isEmpty()) {
+            var newOtherListing = new KeyCounter();
+            mountsInUse = true;
+            try {
+                for (var inventory : otherMounts) {
+                    inventory.getAvailableStacks(newOtherListing);
+                }
+            } finally {
+                mountsInUse = false;
+            }
+
+            flushQueuedOperations();
+            if (listing == null) {
+                return false; // Storage was mounted or unmounted meanwhile
+            }
+
+            for (var entry : newOtherListing) {
+                changes.addTo(entry.getKey(), entry.getLongValue());
+            }
+            for (var entry : otherListing) {
+                changes.addTo(entry.getKey(), -entry.getLongValue());
+            }
+            otherListing = newOtherListing;
+        }
+
+        for (var entry : Object2LongMaps.fastIterable(basicDriveCellChanges)) {
+            changes.addTo(entry.getKey(), entry.getLongValue());
+        }
+        basicDriveCellChanges.clear();
+        insertedSinceListing.clear();
+        changes.values().removeIf(change -> change == 0);
+        return true;
     }
 
     /**
@@ -298,6 +415,7 @@ public class NetworkStorage implements MEStorage {
     public void dropListing() {
         this.listing = null;
         this.insertedSinceListing.clear();
+        this.basicDriveCellChanges.clear();
     }
 
     private boolean isAbsentFromBasicDriveCells(AEKey what) {
@@ -306,10 +424,14 @@ public class NetworkStorage implements MEStorage {
     }
 
     /**
-     * A basic cell in a drive: only changed through the grid, and it lists everything it can extract.
+     * A basic cell in a drive is only changed through the grid, and lists everything it can extract.
+     *
+     * @return null if the given storage is anything else.
      */
-    private static boolean isBasicDriveCell(MEStorage inv) {
-        return inv instanceof DriveWatcher watcher && watcher.getCell() instanceof BasicCellInventory;
+    @Nullable
+    private static BasicCellInventory getBasicDriveCell(MEStorage inv) {
+        return inv instanceof DriveWatcher watcher && watcher.getCell() instanceof BasicCellInventory cell ? cell
+                : null;
     }
 
     @Override
