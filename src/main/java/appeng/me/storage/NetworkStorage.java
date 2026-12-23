@@ -58,6 +58,9 @@ public class NetworkStorage implements MEStorage {
     @Nullable
     private List<QueuedOperation> queuedOperations;
 
+    // Called when the listed contents may have changed
+    private final Runnable changeListener;
+
     /**
      * Upper bound for {@link #insertedSinceListing}; past it the listing is dropped until the next one.
      */
@@ -77,11 +80,13 @@ public class NetworkStorage implements MEStorage {
      */
     private boolean listingCoversAllMounts;
 
-    public NetworkStorage() {
+    public NetworkStorage(Runnable changeListener) {
         this.priorityInventory = new TreeMap<>(PRIORITY_SORTER);
+        this.changeListener = changeListener;
     }
 
     public void mount(int priority, MEStorage inventory) {
+        changeListener.run();
         dropListing();
         if (mountsInUse) {
             if (queuedOperations == null) {
@@ -95,6 +100,7 @@ public class NetworkStorage implements MEStorage {
     }
 
     public void unmount(MEStorage inventory) {
+        changeListener.run();
         dropListing();
         if (mountsInUse) {
             if (queuedOperations == null) {
@@ -170,6 +176,10 @@ public class NetworkStorage implements MEStorage {
 
         flushQueuedOperations();
 
+        if (remaining != amount && type == Actionable.MODULATE) {
+            changeListener.run();
+        }
+
         return amount - remaining;
     }
 
@@ -236,7 +246,26 @@ public class NetworkStorage implements MEStorage {
 
         flushQueuedOperations();
 
+        if (extracted > 0 && mode == Actionable.MODULATE) {
+            changeListener.run();
+        }
+
         return extracted;
+    }
+
+    /**
+     * @return true if any mounted storage can change without notifying {@link #changeListener}.
+     * @see ChangeTrackedStorage
+     */
+    public boolean hasUntrackedStorage() {
+        for (var inventories : this.priorityInventory.values()) {
+            for (var inventory : inventories) {
+                if (!(inventory instanceof ChangeTrackedStorage tracked) || !tracked.isChangeTracked()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
