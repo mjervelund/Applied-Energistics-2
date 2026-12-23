@@ -31,7 +31,8 @@ import appeng.me.helpers.BaseActionSource;
 import appeng.util.BootstrapMinecraft;
 
 /**
- * {@link NetworkStorage#extract} only asks the basic drive cells that may hold the key.
+ * {@link NetworkStorage#extract}, and {@link NetworkStorage#insert} when it looks for the preferred storage, only ask
+ * the basic drive cells that may hold the key.
  */
 @BootstrapMinecraft
 public class NetworkStorageListingTest {
@@ -151,12 +152,30 @@ public class NetworkStorageListingTest {
         assertThat(cellExtractCalls()).isEqualTo(2);
     }
 
+    @Test
+    void insertOnlyLooksForThePreferredCellAmongThoseThatHoldTheKey() {
+        assertThat(storage.insert(STONE, 1, Actionable.MODULATE, SRC)).isEqualTo(1);
+        assertThat(preferredCalls()).isEqualTo(2); // both cells of the higher priority
+        list();
+        assertThat(storage.insert(STONE, 1, Actionable.MODULATE, SRC)).isEqualTo(1);
+        assertThat(preferredCalls()).isEqualTo(3);
+        assertThat(cells.get(3).getAvailableStacks().get(STONE)).isEqualTo(12);
+        // Nobody has the key, so it goes to the first cell of the higher priority
+        assertThat(storage.insert(DIAMOND, 1, Actionable.MODULATE, SRC)).isEqualTo(1);
+        assertThat(preferredCalls()).isEqualTo(3);
+        assertThat(cells.get(1).getAvailableStacks().get(DIAMOND)).isEqualTo(1);
+    }
+
+    private long preferredCalls() {
+        return cells.stream().mapToLong(c -> c.preferredCalls).sum();
+    }
+
     /**
      * The same operations on two identical storages, only one of which has a listing, move the same amounts from and to
      * the same cells.
      */
     @Test
-    void extractsFromTheSameCellsAsWithoutListing() {
+    void movesTheSameToAndFromTheSameCellsAsWithoutListing() {
         var random = new Random(3);
         var keys = Stream.of(Items.DIAMOND, Items.STONE, Items.DIRT, Items.IRON_SWORD, Items.STICK, Items.SAND)
                 .map(AEItemKey::of).toList();
@@ -365,6 +384,7 @@ public class NetworkStorageListingTest {
     private static class CountingWatcher extends DriveWatcher {
         long extractCalls;
         long listCalls;
+        long preferredCalls;
 
         CountingWatcher(StorageCell cell) {
             super(cell, () -> {
@@ -375,6 +395,12 @@ public class NetworkStorageListingTest {
         public void getAvailableStacks(KeyCounter out) {
             listCalls++;
             super.getAvailableStacks(out);
+        }
+
+        @Override
+        public boolean isPreferredStorageFor(AEKey input, IActionSource source) {
+            preferredCalls++;
+            return super.isPreferredStorageFor(input, source);
         }
 
         @Override
