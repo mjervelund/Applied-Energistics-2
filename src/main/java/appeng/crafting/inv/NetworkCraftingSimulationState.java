@@ -25,10 +25,12 @@ import com.google.common.collect.Iterables;
 import org.jetbrains.annotations.Nullable;
 
 import appeng.api.config.FuzzyMode;
+import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.networking.storage.IStorageService;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
+import appeng.me.service.CraftingService;
 
 /**
  * Currently, extracts the whole network contents when the job starts. Lazily extracting is unfortunately not possible
@@ -36,9 +38,13 @@ import appeng.api.stacks.KeyCounter;
  * the server.
  */
 public class NetworkCraftingSimulationState extends CraftingSimulationState {
+    /**
+     * Read only, may be shared with other simulations.
+     */
     private final KeyCounter list;
 
-    public NetworkCraftingSimulationState(IStorageService storage, @Nullable IActionSource src) {
+    public NetworkCraftingSimulationState(IStorageService storage, ICraftingService craftingService,
+            @Nullable IActionSource src) {
         if (src != null && src.player().isPresent()) {
             // We choose to re-query the available stacks every time a crafting simulation is started by a player.
             // Using getCachedInventory causes issues with our "CTRL+click to craft" integration with EMI, which submits
@@ -49,14 +55,21 @@ public class NetworkCraftingSimulationState extends CraftingSimulationState {
         } else {
             // For non-player sources, it is fine to use the cached inventory: they will submit a new request eventually
             // if this simulation or job fails.
-            this.list = new KeyCounter();
-            for (var stack : storage.getCachedInventory()) {
-                long networkAmount = stack.getLongValue();
-                if (networkAmount > 0) {
-                    this.list.add(stack.getKey(), networkAmount);
-                }
+            this.list = craftingService instanceof CraftingService service
+                    ? service.getMachineSnapshot(storage)
+                    : copyCachedInventory(storage);
+        }
+    }
+
+    public static KeyCounter copyCachedInventory(IStorageService storage) {
+        var list = new KeyCounter();
+        for (var stack : storage.getCachedInventory()) {
+            long networkAmount = stack.getLongValue();
+            if (networkAmount > 0) {
+                list.add(stack.getKey(), networkAmount);
             }
         }
+        return list;
     }
 
     @Override
