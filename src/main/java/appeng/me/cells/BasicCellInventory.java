@@ -21,6 +21,7 @@ package appeng.me.cells;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -179,6 +180,13 @@ public class BasicCellInventory implements StorageCell {
      */
     public long getStoredAmount(AEKey what) {
         return getCellItems().getLong(what);
+    }
+
+    /**
+     * @return the keys stored in this cell.
+     */
+    public Set<AEKey> getStoredKeys() {
+        return getCellItems().keySet();
     }
 
     /**

@@ -20,10 +20,8 @@ package appeng.me.storage;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.List;
 import java.util.NavigableMap;
-import java.util.Set;
 import java.util.TreeMap;
 
 import com.google.common.base.Preconditions;
@@ -65,23 +63,16 @@ public class NetworkStorage implements MEStorage {
     private final Runnable changeListener;
 
     /**
-     * Upper bound for {@link #insertedSinceListing}; past it the listing is dropped until the next one.
-     */
-    private static final int MAX_INSERTED_SINCE_LISTING = 1024;
-
-    /**
-     * The last full listing of this storage (see {@link #list}), or null if none is usable. Basic cells in a drive only
-     * change through this class: mounts and unmounts drop the listing, inserts are recorded in
-     * {@link #insertedSinceListing}, and extracts can only lower amounts. So a key that is neither in the listing nor
-     * inserted since cannot be in any of those cells, and {@link #extract} skips them for it.
+     * The last full listing of this storage (see {@link #list}), or null if none is usable. Mounts and unmounts drop
+     * the listing.
      */
     @Nullable
     private KeyCounter listing;
-    private final Set<AEKey> insertedSinceListing = new HashSet<>();
     /**
-     * Whether every mounted storage was a basic drive cell when {@link #listing} was set (mounts drop the listing).
+     * Where to look for a key. Not null while {@link #listing} is usable.
      */
-    private boolean listingCoversAllMounts;
+    @Nullable
+    private ExtractionIndex extractionIndex;
 
     /**
      * What basic drive cells gained or lost through this class since {@link #listing} was taken, so that
@@ -187,13 +178,6 @@ public class NetworkStorage implements MEStorage {
             mountsInUse = false;
         }
 
-        if (remaining != amount && type == Actionable.MODULATE && listing != null) {
-            insertedSinceListing.add(what);
-            if (insertedSinceListing.size() > MAX_INSERTED_SINCE_LISTING) {
-                dropListing();
-            }
-        }
-
         flushQueuedOperations();
 
         if (remaining != amount && type == Actionable.MODULATE) {
@@ -216,7 +200,9 @@ public class NetworkStorage implements MEStorage {
         var canVoid = cell.canVoidOverflow();
         var before = canVoid ? cell.getStoredAmount(what) : 0;
         var inserted = inv.insert(what, amount, type, src);
-        if (inserted > 0) {
+        // The listing is gone if the cell changed the mounts
+        if (inserted > 0 && listing != null) {
+            extractionIndex.onInserted(inv, what);
             basicDriveCellChanges.addTo(what, canVoid ? cell.getStoredAmount(what) - before : inserted);
         }
         return inserted;
@@ -256,31 +242,19 @@ public class NetworkStorage implements MEStorage {
         }
 
         var extracted = 0L;
-        var skipBasicDriveCells = isAbsentFromBasicDriveCells(what);
-        if (skipBasicDriveCells && listingCoversAllMounts && queuedOperations == null) {
-            return 0;
-        }
 
         mountsInUse = true;
         try {
-            for (var invList : this.priorityInventory.descendingMap().values()) {
-                var ii = invList.iterator();
-                while (ii.hasNext() && extracted < amount) {
-                    var inv = ii.next();
-
-                    if (isQueuedForRemoval(inv)) {
-                        continue;
-                    }
-
-                    var isBasicDriveCell = getBasicDriveCell(inv) != null;
-                    if (skipBasicDriveCells && isBasicDriveCell) {
-                        continue;
-                    }
-
-                    var extractedHere = inv.extract(what, amount - extracted, mode, source);
-                    extracted += extractedHere;
-                    if (isBasicDriveCell && extractedHere > 0 && mode == Actionable.MODULATE && listing != null) {
-                        basicDriveCellChanges.addTo(what, -extractedHere);
+            if (extractionIndex != null) {
+                var cursor = extractionIndex.find(what);
+                while (cursor.hasNext() && extracted < amount) {
+                    extracted += extractFrom(cursor.next(), what, amount - extracted, mode, source);
+                }
+            } else {
+                for (var invList : this.priorityInventory.descendingMap().values()) {
+                    var ii = invList.iterator();
+                    while (ii.hasNext() && extracted < amount) {
+                        extracted += extractFrom(ii.next(), what, amount - extracted, mode, source);
                     }
                 }
             }
@@ -294,6 +268,21 @@ public class NetworkStorage implements MEStorage {
             changeListener.run();
         }
 
+        return extracted;
+    }
+
+    /**
+     * Extracts from one mounted storage and records what a basic drive cell lost.
+     */
+    private long extractFrom(MEStorage inv, AEKey what, long amount, Actionable mode, IActionSource source) {
+        if (isQueuedForRemoval(inv)) {
+            return 0;
+        }
+
+        var extracted = inv.extract(what, amount, mode, source);
+        if (extracted > 0 && mode == Actionable.MODULATE && listing != null && getBasicDriveCell(inv) != null) {
+            basicDriveCellChanges.addTo(what, -extracted);
+        }
         return extracted;
     }
 
@@ -356,8 +345,10 @@ public class NetworkStorage implements MEStorage {
         }
         out.addAll(otherListing);
 
+        var mounts = new ArrayList<MEStorage>();
+        this.priorityInventory.descendingMap().values().forEach(mounts::addAll);
+        extractionIndex = new ExtractionIndex(mounts);
         listing = out;
-        listingCoversAllMounts = otherMounts.isEmpty();
         // Drops the listing again if storage was mounted or unmounted meanwhile
         flushQueuedOperations();
     }
@@ -404,7 +395,6 @@ public class NetworkStorage implements MEStorage {
             changes.addTo(entry.getKey(), entry.getLongValue());
         }
         basicDriveCellChanges.clear();
-        insertedSinceListing.clear();
         changes.values().removeIf(change -> change == 0);
         return true;
     }
@@ -414,13 +404,8 @@ public class NetworkStorage implements MEStorage {
      */
     public void dropListing() {
         this.listing = null;
-        this.insertedSinceListing.clear();
+        this.extractionIndex = null;
         this.basicDriveCellChanges.clear();
-    }
-
-    private boolean isAbsentFromBasicDriveCells(AEKey what) {
-        var listing = this.listing;
-        return listing != null && listing.get(what) <= 0 && !insertedSinceListing.contains(what);
     }
 
     /**
@@ -429,7 +414,7 @@ public class NetworkStorage implements MEStorage {
      * @return null if the given storage is anything else.
      */
     @Nullable
-    private static BasicCellInventory getBasicDriveCell(MEStorage inv) {
+    static BasicCellInventory getBasicDriveCell(MEStorage inv) {
         return inv instanceof DriveWatcher watcher && watcher.getCell() instanceof BasicCellInventory cell ? cell
                 : null;
     }
