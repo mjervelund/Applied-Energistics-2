@@ -31,7 +31,7 @@ import appeng.me.helpers.BaseActionSource;
 import appeng.util.BootstrapMinecraft;
 
 /**
- * {@link NetworkStorage#extract} skips basic drive cells for keys that are absent from the last listing.
+ * {@link NetworkStorage#extract} only asks the basic drive cells that may hold the key.
  */
 @BootstrapMinecraft
 public class NetworkStorageListingTest {
@@ -141,29 +141,64 @@ public class NetworkStorageListingTest {
     }
 
     @Test
-    void manyInsertedKeysDropTheListing() {
+    void presentKeyOnlyAsksCellsThatHoldIt() {
         list();
-        var inserted = new ArrayList<AEKey>();
-        for (var item : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
-            if (inserted.size() > 1100) {
-                break;
+        assertThat(storage.extract(STONE, 100, Actionable.SIMULATE, SRC)).isEqualTo(10);
+        assertThat(cellExtractCalls()).isEqualTo(1);
+        // The cell that received the key after the listing is asked as well
+        storage.insert(DIAMOND, 1, Actionable.MODULATE, SRC);
+        assertThat(storage.extract(DIAMOND, 5, Actionable.MODULATE, SRC)).isEqualTo(1);
+        assertThat(cellExtractCalls()).isEqualTo(2);
+    }
+
+    /**
+     * The same operations on two identical storages, only one of which has a listing, move the same amounts from and to
+     * the same cells.
+     */
+    @Test
+    void extractsFromTheSameCellsAsWithoutListing() {
+        var random = new Random(3);
+        var keys = Stream.of(Items.DIAMOND, Items.STONE, Items.DIRT, Items.IRON_SWORD, Items.STICK, Items.SAND)
+                .map(AEItemKey::of).toList();
+        var listed = new NetworkStorage(() -> {
+        });
+        var plain = new NetworkStorage(() -> {
+        });
+        var mounts = new ArrayList<List<MEStorage>>();
+        for (int i = 0; i < 24; i++) {
+            var pair = new ArrayList<MEStorage>();
+            int priority = random.nextInt(4);
+            for (var target : List.of(listed, plain)) {
+                MEStorage mount;
+                if (i % 6 == 0) {
+                    mount = new OneKeyStorage(keys.get(i / 6), 50);
+                } else {
+                    mount = new CountingWatcher(Objects.requireNonNull(
+                            StorageCells.getCellInventory(new ItemStack(AEItems.ITEM_CELL_1K.get()), null)));
+                }
+                target.mount(priority, mount);
+                pair.add(mount);
             }
-            var key = AEItemKey.of(item);
-            if (key == null || key.equals(STONE)) {
-                continue;
+            mounts.add(pair);
+        }
+
+        for (int step = 0; step < 5000; step++) {
+            if (step % 500 == 0) {
+                listed.list(new KeyCounter());
             }
-            // Insert into the non-cell storage path is not possible here; cells hold 63 types each, so
-            // most of these inserts fail and are not recorded. Insert-and-extract keeps the cells empty.
-            if (storage.insert(key, 1, Actionable.MODULATE, SRC) == 1) {
-                inserted.add(key);
-                assertThat(storage.extract(key, 1, Actionable.MODULATE, SRC)).isEqualTo(1);
+            var key = keys.get(random.nextInt(keys.size()));
+            var mode = random.nextInt(4) == 0 ? Actionable.SIMULATE : Actionable.MODULATE;
+            long amount = 1 + random.nextInt(9000);
+            if (random.nextBoolean()) {
+                assertThat(listed.insert(key, amount, mode, SRC)).isEqualTo(plain.insert(key, amount, mode, SRC));
+            } else {
+                assertThat(listed.extract(key, amount, mode, SRC)).isEqualTo(plain.extract(key, amount, mode, SRC));
+            }
+            for (var pair : mounts) {
+                assertThat(toMap(pair.get(0).getAvailableStacks())).as("step %d", step)
+                        .isEqualTo(toMap(pair.get(1).getAvailableStacks()));
             }
         }
-        assertThat(inserted.size()).isGreaterThan(1024);
-        // After the drop, every cell is asked again
-        var before = cellExtractCalls();
-        storage.extract(DIAMOND, 1, Actionable.SIMULATE, SRC);
-        assertThat(cellExtractCalls() - before).isEqualTo(4);
     }
 
     @Test
@@ -314,6 +349,14 @@ public class NetworkStorageListingTest {
             big.extract(DIAMOND, 64, Actionable.SIMULATE, SRC);
         }
         long t3 = System.nanoTime();
+        long t4 = System.nanoTime();
+        for (int i = 0; i < n; i++) {
+            big.insert(DIAMOND, 1, Actionable.MODULATE, SRC);
+            big.extract(DIAMOND, 1, Actionable.MODULATE, SRC);
+        }
+        long t5 = System.nanoTime();
+        System.out.printf("NetworkStorageListingTest timing: insert and extract over 1000 cells: %.2f us%n",
+                (t5 - t4) / 1e3 / n);
         System.out.printf(
                 "NetworkStorageListingTest timing: absent-key extract over 1000 cells: %.2f us without listing, %.3f us with%n",
                 (t1 - t0) / 1e3 / n, (t3 - t2) / 1e3 / n);
