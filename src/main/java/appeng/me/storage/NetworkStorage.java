@@ -61,8 +61,10 @@ public class NetworkStorage implements MEStorage {
     @Nullable
     private List<QueuedOperation> queuedOperations;
 
-    // Called when the listed contents may have changed
-    private final Runnable changeListener;
+    // Increased when any mounted storage starts or stops showing another grid, or shows other parts of it
+    private static int linksVersion;
+
+    private final LocalContents localContents = new LocalContents(this);
 
     /**
      * The last full listing of this storage (see {@link #list}), or null if none is usable. Mounts and unmounts drop
@@ -82,24 +84,58 @@ public class NetworkStorage implements MEStorage {
      */
     private final Object2LongOpenHashMap<AEKey> basicDriveCellChanges = new Object2LongOpenHashMap<>();
     /**
-     * Mounted storage that is not a basic drive cell. Null after mounts or unmounts, until it is needed again.
+     * Mounted storage that is neither a basic drive cell nor in {@link #links}. Null after mounts or unmounts, until it
+     * is needed again.
      */
     @Nullable
     private List<MEStorage> otherMounts;
+    /**
+     * Mounted storage that shows the contents of another grid. These are not part of {@link #listing}.
+     */
+    private List<LinkedNetworkStorage> links = List.of();
+    /**
+     * The {@link #linksVersion} that {@link #otherMounts} and {@link #links} are for.
+     */
+    private int mountsLinksVersion;
     /**
      * The part of {@link #listing} that came from {@link #otherMounts}.
      */
     private KeyCounter otherListing = new KeyCounter();
 
-    public NetworkStorage(Runnable changeListener) {
+    public NetworkStorage() {
         this.priorityInventory = new TreeMap<>(PRIORITY_SORTER);
-        this.changeListener = changeListener;
+    }
+
+    /**
+     * Has to be called when any {@link LinkedNetworkStorage} shows something else than before.
+     */
+    public static void onLinksChanged() {
+        linksVersion++;
+    }
+
+    static int getLinksVersion() {
+        return linksVersion;
+    }
+
+    public LocalContents getLocalContents() {
+        return localContents;
+    }
+
+    boolean isInUse() {
+        return mountsInUse;
+    }
+
+    private void onChanged() {
+        localContents.onChanged();
     }
 
     public void mount(int priority, MEStorage inventory) {
-        changeListener.run();
+        onChanged();
         dropListing();
         otherMounts = null;
+        if (!(inventory instanceof DriveWatcher)) {
+            onLinksChanged();
+        }
         if (mountsInUse) {
             if (queuedOperations == null) {
                 queuedOperations = new ArrayList<>();
@@ -112,9 +148,12 @@ public class NetworkStorage implements MEStorage {
     }
 
     public void unmount(MEStorage inventory) {
-        changeListener.run();
+        onChanged();
         dropListing();
         otherMounts = null;
+        if (!(inventory instanceof DriveWatcher)) {
+            onLinksChanged();
+        }
         if (mountsInUse) {
             if (queuedOperations == null) {
                 queuedOperations = new ArrayList<>();
@@ -198,7 +237,7 @@ public class NetworkStorage implements MEStorage {
         flushQueuedOperations();
 
         if (remaining != amount && type == Actionable.MODULATE) {
-            changeListener.run();
+            onChanged();
         }
 
         return amount - remaining;
@@ -322,7 +361,7 @@ public class NetworkStorage implements MEStorage {
         flushQueuedOperations();
 
         if (extracted > 0 && mode == Actionable.MODULATE) {
-            changeListener.run();
+            onChanged();
         }
 
         return extracted;
@@ -344,7 +383,8 @@ public class NetworkStorage implements MEStorage {
     }
 
     /**
-     * @return true if any mounted storage can change without notifying {@link #changeListener}.
+     * @return true if any mounted storage can change without notifying {@link #localContents}. Doesn't include the
+     *         contents of other grids.
      * @see ChangeTrackedStorage
      */
     public boolean hasUntrackedStorage() {
@@ -358,24 +398,68 @@ public class NetworkStorage implements MEStorage {
 
     private List<MEStorage> getOtherMounts() {
         var otherMounts = this.otherMounts;
-        if (otherMounts == null) {
+        if (otherMounts == null || mountsLinksVersion != linksVersion) {
             otherMounts = new ArrayList<>();
+            var links = new ArrayList<LinkedNetworkStorage>();
             for (var inventories : this.priorityInventory.values()) {
                 for (var inventory : inventories) {
-                    if (getBasicDriveCell(inventory) == null) {
+                    if (inventory instanceof LinkedNetworkStorage link && link.getLinkedNetwork() != null) {
+                        links.add(link);
+                    } else if (getBasicDriveCell(inventory) == null) {
                         otherMounts.add(inventory);
                     }
                 }
             }
             this.otherMounts = otherMounts;
+            this.links = links;
+            mountsLinksVersion = linksVersion;
         }
         return otherMounts;
     }
 
+    List<LinkedNetworkStorage> getLinks() {
+        getOtherMounts();
+        return links;
+    }
+
     /**
-     * Lists the whole storage into {@code out}, which must be empty. The caller keeps {@code out} up to date with
-     * {@link #collectChanges} and must not change it in any other way until it calls {@link #dropListing}. Lists
-     * nothing if this storage is in use.
+     * @return false if some mounted storage may list the contents of a grid that is not in {@link #getLinks}.
+     */
+    boolean showsOnlyKnownGrids() {
+        for (var inventory : getOtherMounts()) {
+            var local = inventory instanceof LinkedNetworkStorage linked ? linked.isLocal()
+                    : inventory instanceof DriveWatcher || inventory instanceof LocalStorage
+                            || inventory instanceof ChangeTrackedStorage;
+            if (!local) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Lists the contents of the grids shown by {@link #getLinks}. Lists nothing if this storage is in use.
+     */
+    void listLinkedNetworks(KeyCounter out) {
+        if (mountsInUse) {
+            return;
+        }
+
+        mountsInUse = true;
+        try {
+            for (var link : getLinks()) {
+                link.getAvailableStacks(out);
+            }
+        } finally {
+            mountsInUse = false;
+        }
+        flushQueuedOperations();
+    }
+
+    /**
+     * Lists the whole storage except for {@link #getLinks} into {@code out}, which must be empty. The caller keeps
+     * {@code out} up to date with {@link #collectChanges} and must not change it in any other way until it calls
+     * {@link #dropListing}. Lists nothing if this storage is in use.
      */
     public void list(KeyCounter out) {
         dropListing();

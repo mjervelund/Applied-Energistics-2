@@ -83,6 +83,7 @@ import appeng.core.localization.PlayerMessages;
 import appeng.helpers.IPriorityHost;
 import appeng.me.helpers.MachineSource;
 import appeng.me.storage.DelegatingMEInventory;
+import appeng.me.storage.LocalStorage;
 import appeng.menu.ISubMenu;
 import appeng.menu.MenuOpener;
 import appeng.menu.implementations.MEChestMenu;
@@ -599,7 +600,7 @@ public class MEChestBlockEntity extends AENetworkedPoweredBlockEntity
         MenuOpener.open(MEChestMenu.TYPE, player, MenuLocators.forBlockEntity(this));
     }
 
-    private class ChestMonitorHandler extends DelegatingMEInventory {
+    private class ChestMonitorHandler extends DelegatingMEInventory implements LocalStorage {
         private final StorageCell cellInventory;
 
         public ChestMonitorHandler(StorageCell cellInventory) {

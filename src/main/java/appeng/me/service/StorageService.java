@@ -58,6 +58,7 @@ import appeng.api.storage.IStorageProvider;
 import appeng.api.storage.MEStorage;
 import appeng.me.helpers.InterestManager;
 import appeng.me.helpers.StackWatcher;
+import appeng.me.storage.GridContents;
 import appeng.me.storage.NetworkStorage;
 import appeng.util.JsonStreamUtil;
 
@@ -75,7 +76,8 @@ public class StorageService implements IStorageService, IGridServiceProvider {
     private final SetMultimap<AEKey, StackWatcher<IStorageWatcherNode>> interests = HashMultimap.create();
     private final InterestManager<StackWatcher<IStorageWatcherNode>> interestManager = new InterestManager<>(
             this.interests);
-    private final NetworkStorage storage;
+    private final NetworkStorage storage = new NetworkStorage();
+    private final GridContents contents = new GridContents(storage);
     /**
      * Publicly exposed cached available stacks.
      */
@@ -87,9 +89,10 @@ public class StorageService implements IStorageService, IGridServiceProvider {
     private final Object2LongMap<AEKey> cachedAvailableAmounts = new Object2LongOpenHashMap<>();
     private boolean cachedStacksNeedUpdate = true;
     /**
-     * Set when the network storage reports a change. See {@link appeng.me.storage.ChangeTrackedStorage}.
+     * The {@link appeng.me.storage.LocalContents#getFullListings} that {@link #cachedAvailableStacks} was last copied
+     * at.
      */
-    private boolean storageChanged = true;
+    private int lastFullListing;
     /**
      * Tracks the stack watcher associated with a given grid node. Needed to clean up watchers when the node leaves the
      * grid.
@@ -98,14 +101,9 @@ public class StorageService implements IStorageService, IGridServiceProvider {
 
     private final StatsAccumulator inventoryRefreshStats = new StatsAccumulator();
 
-    public StorageService() {
-        this.storage = new NetworkStorage(() -> storageChanged = true);
-    }
-
     @Override
     public void onServerEndTick() {
-        // Storage that doesn't report its changes has to be listed again every tick
-        if (storageChanged || storage.hasUntrackedStorage()) {
+        if (!cachedStacksNeedUpdate && contents.mayHaveChanged()) {
             cachedStacksNeedUpdate = true;
         }
 
@@ -120,14 +118,10 @@ public class StorageService implements IStorageService, IGridServiceProvider {
 
         try {
             cachedStacksNeedUpdate = false;
-            storageChanged = false;
 
             var changes = new Object2LongOpenHashMap<AEKey>();
-            if (storage.collectChanges(changes)) {
-                applyChanges(changes);
-            } else {
-                listAllStacks();
-            }
+            contents.collectChanges(changes);
+            applyChanges(changes);
         } finally {
             inventoryRefreshStats.add(System.nanoTime() - time);
         }
@@ -149,40 +143,21 @@ public class StorageService implements IStorageService, IGridServiceProvider {
             }
         }
 
+        // Undo accidental modifications from time to time
+        var fullListing = storage.getLocalContents().getFullListings();
+        if (fullListing != lastFullListing) {
+            lastFullListing = fullListing;
+            cachedAvailableStacks.clear();
+            for (var entry : Object2LongMaps.fastIterable(cachedAvailableAmounts)) {
+                cachedAvailableStacks.set(entry.getKey(), entry.getLongValue());
+            }
+            // clear() only clears the inner maps, so ensure that the outer map gets cleaned up too
+            cachedAvailableStacks.removeEmptySubmaps();
+        }
+
         // Post watcher updates once all amounts are up to date
         for (var what : changes.keySet()) {
             postWatcherUpdate(what, cachedAvailableAmounts.getLong(what));
-        }
-    }
-
-    private void listAllStacks() {
-        storage.dropListing();
-        cachedAvailableStacks.clear();
-        storage.list(cachedAvailableStacks);
-        // clear() only clears the inner maps,
-        // so ensure that the outer map gets cleaned up too
-        cachedAvailableStacks.removeEmptySubmaps();
-
-        // Post watcher update for currently available stacks
-        for (var entry : cachedAvailableStacks) {
-            var what = entry.getKey();
-            var newAmount = entry.getLongValue();
-            if (newAmount != cachedAvailableAmounts.getLong(what)) {
-                postWatcherUpdate(what, newAmount);
-            }
-        }
-        // Post watcher update for removed stacks
-        for (var what : cachedAvailableAmounts.keySet()) {
-            var newAmount = cachedAvailableStacks.get(what);
-            if (newAmount == 0) {
-                postWatcherUpdate(what, newAmount);
-            }
-        }
-
-        // Update private amounts
-        cachedAvailableAmounts.clear();
-        for (var entry : cachedAvailableStacks) {
-            cachedAvailableAmounts.put(entry.getKey(), entry.getLongValue());
         }
     }
 
@@ -294,6 +269,7 @@ public class StorageService implements IStorageService, IGridServiceProvider {
 
     @Override
     public void invalidateCache() {
+        storage.getLocalContents().onChanged();
         cachedStacksNeedUpdate = true;
     }
 

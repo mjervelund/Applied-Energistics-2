@@ -71,10 +71,12 @@ import appeng.helpers.IConfigInvHost;
 import appeng.helpers.IPriorityHost;
 import appeng.helpers.InterfaceLogicHost;
 import appeng.me.helpers.MachineSource;
-import appeng.me.storage.ChangeTrackedStorage;
 import appeng.me.storage.CompositeStorage;
 import appeng.me.storage.ITickingMonitor;
+import appeng.me.storage.LinkedNetworkStorage;
+import appeng.me.storage.LocalStorage;
 import appeng.me.storage.MEInventoryHandler;
+import appeng.me.storage.NetworkStorage;
 import appeng.me.storage.NullInventory;
 import appeng.menu.ISubMenu;
 import appeng.menu.MenuOpener;
@@ -487,14 +489,14 @@ public class StorageBusPart extends UpgradeablePart
     /**
      * This inventory forwards to the actual external inventory and allows the inventory to be swapped out underneath.
      */
-    private static class StorageBusInventory extends MEInventoryHandler implements ChangeTrackedStorage {
+    private static class StorageBusInventory extends MEInventoryHandler implements LinkedNetworkStorage {
         public StorageBusInventory(MEStorage inventory) {
             super(inventory);
         }
 
         /**
-         * External inventories are watched by the storage bus, which tells the grid about changes. Other ME storage
-         * (i.e. an interface on another grid) is not.
+         * External inventories are watched by the storage bus, which tells the grid about changes. Other ME storage is
+         * not, but the grid can follow another grid (see {@link #getLinkedNetwork}).
          */
         @Override
         public boolean isChangeTracked() {
@@ -509,7 +511,52 @@ public class StorageBusPart extends UpgradeablePart
 
         @Override
         protected void setDelegate(MEStorage delegate) {
+            var showedOtherStorage = !isChangeTracked();
             super.setDelegate(delegate);
+            if (showedOtherStorage || !isChangeTracked()) {
+                NetworkStorage.onLinksChanged();
+            }
+        }
+
+        @Nullable
+        @Override
+        public NetworkStorage getLinkedNetwork() {
+            return getDelegate() instanceof NetworkStorage network ? network : null;
+        }
+
+        @Override
+        public boolean isLocal() {
+            return isChangeTracked() || getDelegate() instanceof LocalStorage;
+        }
+
+        private void onFilterChanged() {
+            if (getLinkedNetwork() != null) {
+                NetworkStorage.onLinksChanged();
+            }
+        }
+
+        @Override
+        public void setPartitionList(IPartitionList myPartitionList) {
+            super.setPartitionList(myPartitionList);
+            onFilterChanged();
+        }
+
+        @Override
+        public void setWhitelist(IncludeExclude myWhitelist) {
+            super.setWhitelist(myWhitelist);
+            onFilterChanged();
+        }
+
+        @Override
+        public void setAllowExtraction(boolean allowExtraction) {
+            super.setAllowExtraction(allowExtraction);
+            onFilterChanged();
+        }
+
+        @Override
+        public void setExtractFiltering(boolean filterOnExtraction, boolean filterAvailableContents) {
+            super.setExtractFiltering(filterOnExtraction, filterAvailableContents);
+            onFilterChanged();
         }
 
         public void setAccessRestriction(AccessRestriction setting) {
