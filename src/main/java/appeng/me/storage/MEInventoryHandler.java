@@ -168,6 +168,13 @@ public class MEInventoryHandler extends DelegatingMEInventory {
         return super.isPreferredStorageFor(input, source);
     }
 
+    /**
+     * @return true if {@link #getAvailableStacks} lists the given key when the underlying inventory contains it.
+     */
+    public boolean isListed(AEKey what) {
+        return !this.filterAvailableContents || canExtract(what);
+    }
+
     protected boolean canExtract(AEKey request) {
         return allowExtraction && passesBlackOrWhitelist(request);
     }

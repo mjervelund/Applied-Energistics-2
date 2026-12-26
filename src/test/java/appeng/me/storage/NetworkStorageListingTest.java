@@ -46,8 +46,7 @@ public class NetworkStorageListingTest {
 
     @BeforeEach
     void setUp() {
-        storage = new NetworkStorage(() -> {
-        });
+        storage = new NetworkStorage();
         listing = new KeyCounter();
         cells = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
@@ -179,10 +178,8 @@ public class NetworkStorageListingTest {
         var random = new Random(3);
         var keys = Stream.of(Items.DIAMOND, Items.STONE, Items.DIRT, Items.IRON_SWORD, Items.STICK, Items.SAND)
                 .map(AEItemKey::of).toList();
-        var listed = new NetworkStorage(() -> {
-        });
-        var plain = new NetworkStorage(() -> {
-        });
+        var listed = new NetworkStorage();
+        var plain = new NetworkStorage();
         var mounts = new ArrayList<List<MEStorage>>();
         for (int i = 0; i < 24; i++) {
             var pair = new ArrayList<MEStorage>();
@@ -349,8 +346,7 @@ public class NetworkStorageListingTest {
      */
     @Test
     void timing() {
-        var big = new NetworkStorage(() -> {
-        });
+        var big = new NetworkStorage();
         for (int i = 0; i < 1000; i++) {
             var cell = newCell();
             cell.insert(STONE, 1, Actionable.MODULATE, SRC);
