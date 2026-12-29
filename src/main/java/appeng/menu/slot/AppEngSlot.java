@@ -165,7 +165,7 @@ public class AppEngSlot extends Slot {
         if (containsWrapperItem()) {
             return false;
         }
-        if (this.isSlotEnabled()) {
+        if (this.isSlotEnabled() && this.invSlot < this.inventory.size()) {
             return !this.inventory.extractItem(this.invSlot, 1, true).isEmpty();
         }
         return false;
@@ -173,7 +173,8 @@ public class AppEngSlot extends Slot {
 
     @Override
     public ItemStack remove(int amount) {
-        if (containsWrapperItem()) {
+        // The inventory can be smaller than before, if another player took the cell out of a cell workbench
+        if (containsWrapperItem() || this.invSlot >= this.inventory.size()) {
             return ItemStack.EMPTY;
         }
 
