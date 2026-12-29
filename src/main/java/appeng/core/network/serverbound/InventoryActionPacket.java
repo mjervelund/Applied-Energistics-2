@@ -57,7 +57,7 @@ public record InventoryActionPacket(InventoryAction action,
 
     @Override
     public void handleOnServer(ServerPlayer player) {
-        if (player.containerMenu instanceof AEBaseMenu baseMenu) {
+        if (player.containerMenu instanceof AEBaseMenu baseMenu && baseMenu.stillValid(player)) {
             if (action == InventoryAction.SET_FILTER) {
                 baseMenu.setFilter(this.slot, this.slotItem);
             } else {

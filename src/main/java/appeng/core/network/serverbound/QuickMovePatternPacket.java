@@ -34,7 +34,8 @@ public record QuickMovePatternPacket(
     @Override
     public void handleOnServer(ServerPlayer player) {
         if (player.containerMenu.containerId == containerId
-                && player.containerMenu instanceof PatternAccessTermMenu menu) {
+                && player.containerMenu instanceof PatternAccessTermMenu menu
+                && menu.stillValid(player)) {
             menu.quickMovePattern(player, clickedSlot, allowedPatternContainers);
         }
     }

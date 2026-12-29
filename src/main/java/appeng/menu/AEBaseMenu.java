@@ -331,15 +331,8 @@ public abstract class AEBaseMenu extends AbstractContainerMenu {
         }
 
         if (isServerSide()) {
-            if (this.blockEntity != null
-                    && this.blockEntity.getLevel().getBlockEntity(this.blockEntity.getBlockPos()) != this.blockEntity) {
+            if (!isHostInWorld()) {
                 this.setValidMenu(false);
-            }
-            if (this.part instanceof AEBasePart basePart) {
-                var host = basePart.getHost();
-                if (host == null || !host.isInWorld() || host.getPart(basePart.getSide()) != basePart) {
-                    setValidMenu(false);
-                }
             }
 
             if (dataSync.hasChanges()) {
@@ -528,9 +521,25 @@ public abstract class AEBaseMenu extends AbstractContainerMenu {
         }
     }
 
+    /**
+     * @return False if the block or part this menu was opened for is no longer the one in the world.
+     */
+    private boolean isHostInWorld() {
+        if (this.blockEntity != null
+                && this.blockEntity.getLevel().getBlockEntity(this.blockEntity.getBlockPos()) != this.blockEntity) {
+            return false;
+        }
+        if (this.part instanceof AEBasePart basePart) {
+            var host = basePart.getHost();
+            return host != null && host.isInWorld() && host.getPart(basePart.getSide()) == basePart;
+        }
+        return true;
+    }
+
     @Override
     public boolean stillValid(Player player) {
-        if (this.isValidMenu()) {
+        // A click can arrive after the block was removed, but before the next broadcastChanges.
+        if (this.isValidMenu() && (isClientSide() || isHostInWorld())) {
             if (this.blockEntity instanceof Container) {
                 return ((Container) this.blockEntity).stillValid(player);
             }
