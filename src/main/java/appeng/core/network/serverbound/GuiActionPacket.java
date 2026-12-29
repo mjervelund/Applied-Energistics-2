@@ -53,7 +53,7 @@ public record GuiActionPacket(int containerId, String actionName, byte[] argumen
     @Override
     public void handleOnServer(ServerPlayer player) {
         AbstractContainerMenu c = player.containerMenu;
-        if (c instanceof AEBaseMenu baseMenu && c.containerId == this.containerId) {
+        if (c instanceof AEBaseMenu baseMenu && c.containerId == this.containerId && c.stillValid(player)) {
             baseMenu.receiveClientAction(actionName, argumentPayload);
         }
     }
