@@ -326,6 +326,9 @@ public class InterfaceLogic implements ICraftingRequester, IUpgradeableObject, I
     @Override
     public long insertCraftedItems(ICraftingLink link, AEKey what, long amount, Actionable mode) {
         int slot = this.craftingTracker.getSlot(link);
+        if (slot == -1) {
+            return 0; // Not one of our jobs, leave the items to the network
+        }
         return storage.insert(slot, what, amount, mode);
     }
 
