@@ -129,9 +129,12 @@ public class EntropyManipulatorItem extends AEBasePoweredItem implements IBlockT
         }
 
         // Correct pos for fluids as these are normally not taken into account.
-        final BlockHitResult target = getPlayerPOVHitResult(level, p, Fluid.ANY);
-        if (target.getType() == Type.BLOCK) {
-            pos = target.getBlockPos();
+        // A dispenser has no line of sight: its fake player stands at 0,0,0 and would hit a block there.
+        if (context.getPlayer() != null) {
+            final BlockHitResult target = getPlayerPOVHitResult(level, p, Fluid.ANY);
+            if (target.getType() == Type.BLOCK) {
+                pos = target.getBlockPos();
+            }
         }
 
         if (this.getAECurrentPower(item) > ENERGY_PER_USE) {
