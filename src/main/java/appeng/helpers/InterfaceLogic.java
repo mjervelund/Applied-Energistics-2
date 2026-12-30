@@ -62,6 +62,7 @@ import appeng.core.definitions.AEItems;
 import appeng.core.settings.TickRates;
 import appeng.me.helpers.MachineSource;
 import appeng.me.storage.DelegatingMEInventory;
+import appeng.me.storage.LocalStorage;
 import appeng.util.ConfigInventory;
 
 /**
@@ -568,7 +569,7 @@ public class InterfaceLogic implements ICraftingRequester, IUpgradeableObject, I
      * An adapter that wraps access to the interface's local storage behind an action source check, to respect interface
      * priorities when they are attached to a storage bus.
      */
-    private class InterfaceInventory extends DelegatingMEInventory {
+    private class InterfaceInventory extends DelegatingMEInventory implements LocalStorage {
         InterfaceInventory() {
             super(storage);
         }
