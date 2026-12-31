@@ -71,10 +71,17 @@ public abstract class AEBaseInvBlockEntity extends AEBaseBlockEntity implements 
             for (int x = 0; x < inv.size(); x++) {
                 var is = inv.getStackInSlot(x);
                 if (!is.isEmpty()) {
-                    opt.store("item" + x, ItemStack.OPTIONAL_CODEC, is);
+                    saveItem(opt, x, "item" + x, is);
                 }
             }
         }
+    }
+
+    /**
+     * Saves one non-empty stack of the internal inventory.
+     */
+    protected void saveItem(ValueOutput output, int slot, String name, ItemStack stack) {
+        output.store(name, ItemStack.OPTIONAL_CODEC, stack);
     }
 
     @Override
