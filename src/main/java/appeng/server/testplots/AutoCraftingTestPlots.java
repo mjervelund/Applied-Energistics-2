@@ -2,6 +2,7 @@ package appeng.server.testplots;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -33,6 +34,7 @@ import appeng.core.definitions.AEParts;
 import appeng.items.storage.CreativeCellItem;
 import appeng.me.helpers.BaseActionSource;
 import appeng.server.testworld.PlotBuilder;
+import appeng.server.testworld.PlotTestHelper;
 import appeng.server.testworld.SpawnExtraGridTestToolsChest;
 import appeng.server.testworld.TestCraftingJob;
 import appeng.util.inv.AppEngInternalInventory;
@@ -500,5 +502,55 @@ public final class AutoCraftingTestPlots {
                     })
                     .thenSucceed();
         });
+    }
+
+    /**
+     * Mods that carry a block with its data (Mekanism's cardboard box) must leave the blocks of a crafting CPU alone
+     * while it holds items: the items are in the saved data and are given back when the block goes.
+     */
+    @TestPlot("busy_crafting_cpu_can_not_be_carried")
+    public static void busyCraftingCpuCanNotBeCarried(PlotBuilder plot) {
+        var cpuA = new BlockPos(0, 0, 0);
+        var cpuB = new BlockPos(1, 0, 0);
+        plot.block(cpuA, AEBlocks.CRAFTING_STORAGE_1K);
+        plot.block(cpuB, AEBlocks.CRAFTING_UNIT);
+        plot.cable("0 0 -1");
+        // The provider has nothing to push into, so the job keeps the diamond in the CPU inventory
+        plot.blockEntity("0 0 -2", AEBlocks.PATTERN_PROVIDER, provider -> {
+            var pattern = PatternDetailsHelper.encodeProcessingPattern(
+                    List.of(GenericStack.fromItemStack(new ItemStack(Items.DIAMOND))),
+                    List.of(GenericStack.fromItemStack(new ItemStack(Items.STICK))));
+            provider.getLogic().getPatternInv().addItems(pattern);
+        });
+        plot.drive(new BlockPos(0, 1, -1)).addItemCell64k().add(Items.DIAMOND, 1);
+        plot.creativeEnergyCell("0 -1 -1");
+
+        plot.test(helper -> {
+            var craftingJob = new TestCraftingJob(helper, BlockPos.ZERO, AEItemKey.of(Items.STICK), 1);
+            helper.startSequence()
+                    .thenWaitUntil(craftingJob::tickUntilStarted)
+                    .thenIdle(2)
+                    .thenExecute(() -> {
+                        var cluster = helper.getBlockEntity(cpuA, CraftingBlockEntity.class).getCluster();
+                        helper.check(cluster.isBusy(), "CPU has no job", cpuA);
+                        checkCanBeCarried(helper, false, cpuA, cpuB);
+                        // Without a job, but the items did not fit into the network
+                        cluster.cancelJob();
+                        cluster.craftingLogic.getInventory().insert(AEItemKey.of(Items.EMERALD), 1,
+                                Actionable.MODULATE);
+                        checkCanBeCarried(helper, false, cpuA, cpuB);
+                        cluster.craftingLogic.getInventory().clear();
+                        checkCanBeCarried(helper, true, cpuA, cpuB);
+                    })
+                    .thenSucceed();
+        });
+    }
+
+    private static void checkCanBeCarried(PlotTestHelper helper, boolean expected, BlockPos... positions) {
+        for (var pos : positions) {
+            var abs = helper.absolutePos(pos);
+            var can = helper.getBlockState(pos).getRelocability(helper.getLevel(), abs).isRelocatable(Set.of(abs));
+            helper.check(can == expected, "block can " + (can ? "" : "not ") + "be carried", pos);
+        }
     }
 }
