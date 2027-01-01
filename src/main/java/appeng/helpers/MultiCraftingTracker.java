@@ -35,6 +35,8 @@ import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEKey;
 import appeng.api.storage.StorageHelper;
+import appeng.crafting.CraftingLink;
+import appeng.me.service.CraftingService;
 
 public class MultiCraftingTracker {
 
@@ -51,10 +53,39 @@ public class MultiCraftingTracker {
 
     public void readFromNBT(ValueInput input) {
         for (int x = 0; x < this.size; x++) {
-            var link = input.child("links-" + x).orElse(null);
-            if (link != null && !link.keySet().isEmpty()) {
-                this.setLink(x, StorageHelper.loadCraftingLink(link, this.owner));
+            var data = input.child("links-" + x).orElse(null);
+            if (data == null || data.keySet().isEmpty()) {
+                continue;
             }
+
+            var link = StorageHelper.loadCraftingLink(data, this.owner);
+
+            // The data of a machine that is already running can be read again. The crafting CPU delivers to the link it
+            // got when the job was submitted, so that one has to stay.
+            var current = this.getLink(x);
+            if (current != null) {
+                if (current.getCraftingID().equals(link.getCraftingID())) {
+                    continue;
+                }
+                current.cancel();
+            }
+
+            this.setLink(x, link);
+            if (this.getLink(x) == link) {
+                this.addToGrid(link);
+            }
+        }
+    }
+
+    /**
+     * The grid asks for our links when the node joins it. A link that is loaded later has to be announced, or nobody
+     * will ever tell us that it's done.
+     */
+    private void addToGrid(ICraftingLink link) {
+        var node = this.owner.getActionableNode();
+        if (node != null && link instanceof CraftingLink craftingLink
+                && node.getGrid().getCraftingService() instanceof CraftingService craftingService) {
+            craftingService.addLink(craftingLink);
         }
     }
 
@@ -126,6 +157,9 @@ public class MultiCraftingTracker {
         }
     }
 
+    /**
+     * @return -1 if the link is unknown.
+     */
     int getSlot(ICraftingLink link) {
         if (this.links != null) {
             for (int x = 0; x < this.links.length; x++) {
@@ -169,7 +203,14 @@ public class MultiCraftingTracker {
             return null;
         }
 
-        return this.links[slot];
+        var link = this.links[slot];
+        // Only one requester is told about the end of a job. If a copy of this machine was placed that is not us.
+        if (link != null && (link.isCanceled() || link.isDone())) {
+            this.setLink(slot, null);
+            return null;
+        }
+
+        return link;
     }
 
     private void setLink(int slot, ICraftingLink l) {
