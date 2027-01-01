@@ -42,8 +42,8 @@ public record MEInteractionPacket(int containerId, long serial, InventoryAction 
     @Override
     public void handleOnServer(ServerPlayer player) {
         if (player.containerMenu instanceof IMEInteractionHandler handler) {
-            // The open screen has changed since the client sent the packet
-            if (player.containerMenu.containerId != containerId) {
+            // The open screen has changed since the client sent the packet, or its block is gone
+            if (player.containerMenu.containerId != containerId || !player.containerMenu.stillValid(player)) {
                 return;
             }
 

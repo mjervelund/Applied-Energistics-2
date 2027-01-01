@@ -34,8 +34,8 @@ public record SwapSlotsPacket(int slotA, int slotB) implements ServerboundPacket
 
     @Override
     public void handleOnServer(ServerPlayer player) {
-        if (player != null && player.containerMenu instanceof AEBaseMenu) {
-            ((AEBaseMenu) player.containerMenu).swapSlotContents(this.slotA, this.slotB);
+        if (player != null && player.containerMenu instanceof AEBaseMenu baseMenu && baseMenu.stillValid(player)) {
+            baseMenu.swapSlotContents(this.slotA, this.slotB);
         }
     }
 }

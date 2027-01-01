@@ -116,7 +116,7 @@ public record FillCraftingGridFromRecipePacket(
     public void handleOnServer(ServerPlayer player) {
         // Setup and verification
         var menu = player.containerMenu;
-        if (!(menu instanceof ICraftingGridMenu cct)) {
+        if (!(menu instanceof ICraftingGridMenu cct) || !menu.stillValid(player)) {
             // Server might have closed the menu before the client-packet is processed. This is not an error.
             return;
         }
