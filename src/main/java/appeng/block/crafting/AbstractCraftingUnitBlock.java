@@ -42,6 +42,7 @@ import net.minecraft.world.level.block.state.StateDefinition.Builder;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.neoforged.neoforge.common.util.BlockRelocability;
 
 import appeng.block.AEBaseEntityBlock;
 import appeng.blockentity.crafting.CraftingBlockEntity;
@@ -162,6 +163,22 @@ public abstract class AbstractCraftingUnitBlock<T extends CraftingBlockEntity> e
             return true;
         heldItem.consume(1, player);
         return true;
+    }
+
+    /**
+     * A crafting CPU gives its items back to the network or drops them when one of its blocks goes. A mod that carries
+     * a block with its data (Mekanism's cardboard box) has saved the same items before that and discards the drops, so
+     * the items would exist twice or not at all.
+     */
+    @Override
+    public BlockRelocability getRelocability(LevelReader level, BlockPos pos, BlockState state) {
+        if (level.getBlockEntity(pos) instanceof CraftingBlockEntity be) {
+            var cluster = be.getCluster();
+            if (cluster != null && (cluster.isBusy() || !cluster.craftingLogic.getInventory().list.isEmpty())) {
+                return BlockRelocability.No.INSTANCE;
+            }
+        }
+        return super.getRelocability(level, pos, state);
     }
 
     public InteractionResult removeUpgrade(Level level, Player player, BlockPos pos, BlockState newState) {
