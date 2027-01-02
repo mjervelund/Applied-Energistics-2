@@ -72,6 +72,7 @@ public class DriveBlockEntity extends AENetworkedInvBlockEntity
 
     private final AppEngCellInventory inv = new AppEngCellInventory(this, getCellCount());
     private final DriveWatcher[] invBySlot = new DriveWatcher[getCellCount()];
+    private final PackedCells packedCells = new PackedCells(getCellCount());
     private boolean isCached = false;
     private int priority = 0;
     private boolean wasOnline = false;
@@ -271,6 +272,11 @@ public class DriveBlockEntity extends AENetworkedInvBlockEntity
         data.putInt("priority", this.priority);
     }
 
+    @Override
+    protected void saveItem(ValueOutput output, int slot, String name, ItemStack stack) {
+        packedCells.store(output, slot, name, stack);
+    }
+
     private void updateVisualStateIfNeeded() {
         if (updateClientSideState()) {
             this.markForUpdate();
@@ -329,6 +335,8 @@ public class DriveBlockEntity extends AENetworkedInvBlockEntity
 
     @Override
     public void onChangeInventory(AppEngInternalInventory inv, int slot) {
+        packedCells.clear(slot);
+
         if (this.isCached) {
             this.isCached = false; // recalculate the storage cell.
             this.updateState();
